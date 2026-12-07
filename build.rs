@@ -1,14 +1,23 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): the gpui sources it reads are vendored under `vendor/gpui`.
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
+//! Patched for bear (`patches/gpui-pre-apple`): upstream gated this script on `#[cfg]`s, which in a
+//! build script describe the *host*, so a macOS build cross-compiled from Linux generated nothing and
+//! the library's `include_*!` of `OUT_DIR` failed. Here the target decides (`CARGO_CFG_TARGET_OS`),
+//! and cbindgen is a build dependency on every host. Compiling the shaders ahead of time needs Apple's
+//! `xcrun metal`, so off a mac only `runtime_shaders` builds: the stitched source, compiled by Metal
+//! when the renderer starts.
+
 fn main() {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    apple_build::run();
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
+    if target_os == "macos" || target_os == "ios" {
+        apple_build::run();
+    }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple_build {
-    #[cfg(not(feature = "runtime_shaders"))]
+    #[cfg(all(target_vendor = "apple", not(feature = "runtime_shaders")))]
     use std::ffi::OsString;
     use std::{
         env,
@@ -22,8 +31,16 @@ mod apple_build {
 
         #[cfg(feature = "runtime_shaders")]
         emit_stitched_shaders(&header_path);
-        #[cfg(not(feature = "runtime_shaders"))]
+        #[cfg(all(target_vendor = "apple", not(feature = "runtime_shaders")))]
         compile_metal_shaders(&header_path);
+        #[cfg(not(any(target_vendor = "apple", feature = "runtime_shaders")))]
+        {
+            let _ = header_path;
+            println!(
+                "cargo::error=precompiling the Metal shaders needs xcrun (a mac host): \
+                 enable gpui-pre-apple's `runtime_shaders` to cross-compile"
+            );
+        }
     }
 
     fn generate_shader_bindings() -> PathBuf {
@@ -125,7 +142,7 @@ mod apple_build {
         println!("cargo:rerun-if-changed={shader_source_path}");
     }
 
-    #[cfg(not(feature = "runtime_shaders"))]
+    #[cfg(all(target_vendor = "apple", not(feature = "runtime_shaders")))]
     fn compile_metal_shaders(header_path: &Path) {
         use std::process::{self, Command};
 
